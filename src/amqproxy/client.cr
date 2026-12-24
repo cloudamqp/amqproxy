@@ -87,7 +87,7 @@ module AMQProxy
     private def record_client_frame_metrics(frame : AMQ::Protocol::Frame) : Nil
       case frame
       when AMQ::Protocol::Frame::Queue::Declare
-        @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue)
+        @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue_name)
       when AMQ::Protocol::Frame::Basic::Consume
         record_client_consume(frame)
       when AMQ::Protocol::Frame::Basic::Get
@@ -95,12 +95,12 @@ module AMQProxy
           (@pending_gets[frame.channel] ||= Deque(String).new) << frame.queue
         end
       when AMQ::Protocol::Frame::Basic::Cancel
-        record_cancel_ok(frame.channel, frame.consumer_tag) if frame.no_wait
+        record_cancel_ok(frame.channel, frame.consumer_tag) if frame.no_wait?
       end
     end
 
     private def record_client_consume(frame : AMQ::Protocol::Frame::Basic::Consume) : Nil
-      if frame.no_wait
+      if frame.no_wait?
         return if frame.consumer_tag.empty?
         key = {frame.channel, frame.consumer_tag}
         previous = @metrics_lock.synchronize { @consumer_queues.put(key, frame.queue) { nil } }
@@ -119,7 +119,7 @@ module AMQProxy
         record_consume_ok(frame.channel, frame.consumer_tag)
       when AMQ::Protocol::Frame::Basic::Deliver
         queue = @metrics_lock.synchronize { @consumer_queues[{frame.channel, frame.consumer_tag}]? }
-        @metrics.record_deliver(@credentials.user, @credentials.vhost, queue, frame.redelivered) if queue
+        @metrics.record_deliver(@credentials.user, @credentials.vhost, queue, frame.redelivered?) if queue
       when AMQ::Protocol::Frame::Basic::Return
         @metrics.record_return(@credentials.user, @credentials.vhost, frame.exchange)
       when AMQ::Protocol::Frame::Basic::GetOk
