@@ -74,6 +74,15 @@ describe AMQProxy::Metrics do
     metrics.decrement_consumer("worker", "fixsshxr", "orders")
     metrics.active_consumers_snapshot.empty?.should be_true
   end
+
+  it "ignores decrements for unknown consumers or channels" do
+    metrics = AMQProxy::Metrics.new
+    metrics.decrement_consumer("ghost", "/", "missing")
+    metrics.decrement_channel("ghost", "/")
+
+    metrics.active_consumers_snapshot.empty?.should be_true
+    metrics.open_channels_snapshot.empty?.should be_true
+  end
 end
 
 describe PrometheusWriter do

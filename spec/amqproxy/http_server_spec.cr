@@ -42,7 +42,7 @@ describe AMQProxy::HTTPServer do
         q = ch.queue("metrics_test_queue", auto_delete: true)
         done = Channel(Nil).new
         q.subscribe(no_ack: true) { |_msg| done.send(nil) }
-        q.publish("hello")
+        q.publish_confirm("hello")
         done.receive
 
         response = HTTP::Client.get("#{base_addr}/metrics")
@@ -58,6 +58,29 @@ describe AMQProxy::HTTPServer do
         body.should contain("amqproxy_queue_declares_total{")
         body.should contain("queue=\"metrics_test_queue\"")
         body.should contain("amqproxy_active_consumers{")
+      end
+
+      # Wait until disconnect cleanup removes active gauges
+      cleaned = wait_until do
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        !body.includes?("amqproxy_open_channels{") && !body.includes?("amqproxy_active_consumers{")
+      end
+      cleaned.should be_true
+    end
+  end
+
+  it "GET /metrics tracks basic.get deliveries" do
+    with_http_server do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        q = ch.queue("metrics_get_queue", auto_delete: true)
+        q.get(no_ack: true).should be_nil
+        q.publish_confirm("world")
+        q.get(no_ack: true).should_not be_nil
+
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should contain("amqproxy_delivered_messages_total{")
+        body.should contain("queue=\"metrics_get_queue\"")
       end
     end
   end

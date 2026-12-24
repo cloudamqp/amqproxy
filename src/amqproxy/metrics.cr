@@ -1,4 +1,7 @@
 module AMQProxy
+  # Thread-safe in-memory registry for per-user Prometheus metrics.
+  # Snapshot methods return duplicates taken under `@lock` so HTTP scrapes
+  # do not block active client or upstream fibers.
   class Metrics
     alias UserVhostKey = NamedTuple(user: String, vhost: String)
     alias PublishKey = NamedTuple(user: String, vhost: String, exchange: String)

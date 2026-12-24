@@ -18,9 +18,11 @@ class PrometheusWriter
   getter prefix
 
   def initialize(@io : IO, @prefix : String)
+    # Prometheus requires # TYPE and # HELP lines at most once per metric family.
     @written_headers = Set(String).new
   end
 
+  # Escapes label values according to the Prometheus text exposition format.
   private def write_escaped(io, value : String)
     value.each_char do |char|
       case char
