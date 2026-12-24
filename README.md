@@ -14,7 +14,24 @@ As of version 2.0.0 connections to the server can be shared by multiple client c
 
 A health check for amqproxy is available over http on http://listen_address:http_port/healthz and will return 200 when amqproxy is healthy.
 
-Some metrics are available over http on http://listen_address:http_port/metrics
+Some metrics are available over http on http://listen_address:http_port/metrics in Prometheus format:
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `amqproxy_identity_info` | gauge | `amqproxy_version`, `amqproxy_hostname` | System information |
+| `amqproxy_client_connections` | gauge | — | Total number of client connections |
+| `amqproxy_upstream_connections` | gauge | — | Total number of upstream connections |
+| `amqproxy_user_client_connections` | gauge | `user`, `vhost` | Number of client connections by user and vhost |
+| `amqproxy_user_upstream_connections` | gauge | `user`, `vhost` | Number of upstream connections by user and vhost |
+| `amqproxy_open_channels` | gauge | `user`, `vhost` | Number of open client channels by user and vhost |
+| `amqproxy_channel_opens_total` | counter | `user`, `vhost` | Total number of channels opened by user and vhost |
+| `amqproxy_published_messages_total` | counter | `user`, `vhost`, `exchange` | Total messages published (`""` normalized to `"(default)"`) |
+| `amqproxy_published_bytes_total` | counter | `user`, `vhost`, `exchange` | Total payload bytes published |
+| `amqproxy_returned_messages_total` | counter | `user`, `vhost`, `exchange` | Total unroutable mandatory messages returned |
+| `amqproxy_delivered_messages_total` | counter | `user`, `vhost`, `queue` | Total messages delivered via `basic.consume` or `basic.get` |
+| `amqproxy_redelivered_messages_total` | counter | `user`, `vhost`, `queue` | Total redelivered messages |
+| `amqproxy_queue_declares_total` | counter | `user`, `vhost`, `queue` | Total `queue.declare` calls (`""` normalized to `"(anonymous)"`) |
+| `amqproxy_active_consumers` | gauge | `user`, `vhost`, `queue` | Number of active consumers by user, vhost, and queue |
 
 ## Installation
 

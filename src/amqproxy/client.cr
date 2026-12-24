@@ -1,6 +1,7 @@
 require "socket"
 require "amq-protocol"
 require "./version"
+require "./metrics"
 require "./upstream"
 require "./records"
 
@@ -18,6 +19,12 @@ module AMQProxy
     @done = Channel(Nil).new
     @closing = false
     @remote_address : String
+    @metrics : Metrics
+    @metrics_lock = Mutex.new
+    @pending_consumes = Hash(UInt16, Deque(String)).new
+    @pending_gets = Hash(UInt16, Deque(String)).new
+    @consumer_queues = Hash(Tuple(UInt16, String), String).new
+    @open_channels = Set(UInt16).new
 
     # The largest frame we offer the client in Connection#Tune, the client can
     # only negotiate it down, so it's also the limit we enforce when reading
@@ -27,7 +34,7 @@ module AMQProxy
     # socket, a client that never reads would otherwise stay connected forever
     CLOSE_TIMEOUT = 5.seconds
 
-    def initialize(@tcp_socket : TCPSocket, @close_timeout : Time::Span = CLOSE_TIMEOUT)
+    def initialize(@tcp_socket : TCPSocket, @close_timeout : Time::Span = CLOSE_TIMEOUT, @metrics : Metrics = Metrics.new)
       @remote_address = @tcp_socket.remote_address.to_s
       set_socket_options(@tcp_socket)
       @socket = AMQ::Protocol::Stream.new(@tcp_socket, FRAME_MAX)
@@ -62,9 +69,120 @@ module AMQProxy
         buffer.bodies.each do |body|
           upstream_channel.write(body)
         end
+        @metrics.record_publish(@credentials.user, @credentials.vhost, buffer.publish.exchange, buffer.header.body_size)
       end
     ensure
       @publish_buffers.delete channel
+    end
+
+    private def record_channel_open(channel : UInt16) : Nil
+      added = @metrics_lock.synchronize { @open_channels.add?(channel) }
+      @metrics.increment_channel(@credentials.user, @credentials.vhost) if added
+    end
+
+    private def record_client_frame_metrics(frame : AMQ::Protocol::Frame) : Nil
+      case frame
+      when AMQ::Protocol::Frame::Queue::Declare
+        @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue)
+      when AMQ::Protocol::Frame::Basic::Consume
+        if frame.no_wait
+          unless frame.consumer_tag.empty?
+            key = {frame.channel, frame.consumer_tag}
+            previous = @metrics_lock.synchronize { @consumer_queues.put(key, frame.queue) { nil } }
+            @metrics.decrement_consumer(@credentials.user, @credentials.vhost, previous) if previous
+            @metrics.increment_consumer(@credentials.user, @credentials.vhost, frame.queue)
+          end
+        else
+          @metrics_lock.synchronize do
+            (@pending_consumes[frame.channel] ||= Deque(String).new) << frame.queue
+          end
+        end
+      when AMQ::Protocol::Frame::Basic::Get
+        @metrics_lock.synchronize do
+          (@pending_gets[frame.channel] ||= Deque(String).new) << frame.queue
+        end
+      when AMQ::Protocol::Frame::Basic::Cancel
+        if frame.no_wait
+          queue = @metrics_lock.synchronize { @consumer_queues.delete({frame.channel, frame.consumer_tag}) }
+          @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue) if queue
+        end
+      end
+    end
+
+    private def record_upstream_frame_metrics(frame : AMQ::Protocol::Frame) : Nil
+      case frame
+      when AMQ::Protocol::Frame::Basic::ConsumeOk
+        queue = @metrics_lock.synchronize do
+          q = @pending_consumes[frame.channel]?.try(&.shift?)
+          if q
+            @pending_consumes.delete(frame.channel) if @pending_consumes[frame.channel]?.try(&.empty?)
+            @consumer_queues[{frame.channel, frame.consumer_tag}] = q
+          end
+          q
+        end
+        @metrics.increment_consumer(@credentials.user, @credentials.vhost, queue) if queue
+      when AMQ::Protocol::Frame::Basic::Deliver
+        queue = @metrics_lock.synchronize { @consumer_queues[{frame.channel, frame.consumer_tag}]? }
+        @metrics.record_deliver(@credentials.user, @credentials.vhost, queue, frame.redelivered) if queue
+      when AMQ::Protocol::Frame::Basic::Return
+        @metrics.record_return(@credentials.user, @credentials.vhost, frame.exchange)
+      when AMQ::Protocol::Frame::Basic::GetOk
+        queue = @metrics_lock.synchronize do
+          q = @pending_gets[frame.channel]?.try(&.shift?)
+          @pending_gets.delete(frame.channel) if @pending_gets[frame.channel]?.try(&.empty?)
+          q
+        end
+        @metrics.record_deliver(@credentials.user, @credentials.vhost, queue) if queue
+      when AMQ::Protocol::Frame::Basic::GetEmpty
+        @metrics_lock.synchronize do
+          @pending_gets[frame.channel]?.try(&.shift?)
+          @pending_gets.delete(frame.channel) if @pending_gets[frame.channel]?.try(&.empty?)
+        end
+      when AMQ::Protocol::Frame::Basic::CancelOk
+        queue = @metrics_lock.synchronize { @consumer_queues.delete({frame.channel, frame.consumer_tag}) }
+        @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue) if queue
+      end
+    end
+
+    private def cleanup_channel_metrics(channel : UInt16) : Nil
+      removed_queues = Array(String).new
+      was_open = false
+      @metrics_lock.synchronize do
+        was_open = @open_channels.delete(channel)
+        @pending_consumes.delete(channel)
+        @pending_gets.delete(channel)
+        @consumer_queues.reject! do |(ch, _tag), queue|
+          if ch == channel
+            removed_queues << queue
+            true
+          else
+            false
+          end
+        end
+      end
+      @metrics.decrement_channel(@credentials.user, @credentials.vhost) if was_open
+      removed_queues.each do |queue|
+        @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue)
+      end
+    end
+
+    private def cleanup_all_metrics : Nil
+      removed_queues = Array(String).new
+      closed_channels = 0
+      @metrics_lock.synchronize do
+        closed_channels = @open_channels.size
+        @open_channels.clear
+        @pending_consumes.clear
+        @pending_gets.clear
+        @consumer_queues.each_value { |queue| removed_queues << queue }
+        @consumer_queues.clear
+      end
+      closed_channels.times do
+        @metrics.decrement_channel(@credentials.user, @credentials.vhost)
+      end
+      removed_queues.each do |queue|
+        @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue)
+      end
     end
 
     # frames from enduser
@@ -97,8 +215,10 @@ module AMQProxy
           raise "Channel already opened" if @channel_map.has_key? frame.channel
           upstream_channel = channel_pool.get(DownstreamChannel.new(self, frame.channel))
           @channel_map[frame.channel] = upstream_channel
+          record_channel_open(frame.channel)
           write AMQ::Protocol::Frame::Channel::OpenOk.new(frame.channel)
         when AMQ::Protocol::Frame::Channel::Close
+          cleanup_channel_metrics(frame.channel)
           if upstream_channel = @channel_map.delete(frame.channel)
             # Channel was open, forward close to upstream
             upstream_channel.write(frame)
@@ -108,6 +228,7 @@ module AMQProxy
           end
         when AMQ::Protocol::Frame::Channel::CloseOk
           # Server closed channel, CloseOk reply to server is already sent
+          cleanup_channel_metrics(frame.channel)
           @channel_map.delete(frame.channel)
         when AMQ::Protocol::Frame::Basic::Publish
           @publish_buffers[frame.channel] = PublishBuffer.new(frame)
@@ -125,6 +246,7 @@ module AMQProxy
           src_channel = frame.channel
           begin
             if upstream_channel = @channel_map[frame.channel]
+              record_client_frame_metrics(frame)
               upstream_channel.write(frame)
             else
               # Channel::Close is sent, waiting for CloseOk
@@ -156,6 +278,7 @@ module AMQProxy
     ensure
       @done.close
       @tcp_socket.close rescue nil
+      cleanup_all_metrics
       close_all_upstream_channels
     end
 
@@ -201,11 +324,14 @@ module AMQProxy
       case frame
       when AMQ::Protocol::Frame::Channel::Close,
            AMQ::Protocol::Frame::Channel::CloseOk
+        cleanup_channel_metrics(frame.channel)
         @channel_map.delete(frame.channel)
       when AMQ::Protocol::Frame::Connection::Close
         spawn wait_for_close_ok, name: "Client#wait_for_close_ok"
       when AMQ::Protocol::Frame::Connection::CloseOk
         @tcp_socket.close rescue nil
+      else
+        record_upstream_frame_metrics(frame)
       end
     rescue IO::Error
       # Client closed connection, suppress error

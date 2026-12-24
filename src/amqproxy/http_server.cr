@@ -50,6 +50,94 @@ module AMQProxy
                     type:  "gauge",
                     help:  "Number of upstream connections"})
 
+      @amqproxy.client_connections_by_user.each do |labels, value|
+        writer.write({name:   "user_client_connections",
+                      value:  value,
+                      type:   "gauge",
+                      help:   "Number of client connections by user and vhost",
+                      labels: labels})
+      end
+
+      @amqproxy.upstream_connections_by_user.each do |labels, value|
+        writer.write({name:   "user_upstream_connections",
+                      value:  value,
+                      type:   "gauge",
+                      help:   "Number of upstream connections by user and vhost",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.open_channels_snapshot.each do |labels, value|
+        writer.write({name:   "open_channels",
+                      value:  value,
+                      type:   "gauge",
+                      help:   "Number of open client channels by user and vhost",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.channel_opens_snapshot.each do |labels, value|
+        writer.write({name:   "channel_opens_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of channels opened by user and vhost",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.published_messages_snapshot.each do |labels, value|
+        writer.write({name:   "published_messages_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of messages published by user, vhost, and exchange",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.published_bytes_snapshot.each do |labels, value|
+        writer.write({name:   "published_bytes_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total payload bytes published by user, vhost, and exchange",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.returned_messages_snapshot.each do |labels, value|
+        writer.write({name:   "returned_messages_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of unroutable mandatory messages returned by user, vhost, and exchange",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.delivered_messages_snapshot.each do |labels, value|
+        writer.write({name:   "delivered_messages_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of messages delivered to consumers by user, vhost, and queue",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.redelivered_messages_snapshot.each do |labels, value|
+        writer.write({name:   "redelivered_messages_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of redelivered messages by user, vhost, and queue",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.queue_declares_snapshot.each do |labels, value|
+        writer.write({name:   "queue_declares_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of queue.declare calls by user, vhost, and queue",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.active_consumers_snapshot.each do |labels, value|
+        writer.write({name:   "active_consumers",
+                      value:  value,
+                      type:   "gauge",
+                      help:   "Number of active consumers by user, vhost, and queue",
+                      labels: labels})
+      end
+
       context.response.status = ::HTTP::Status::OK
     end
 

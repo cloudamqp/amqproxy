@@ -34,4 +34,31 @@ describe AMQProxy::HTTPServer do
       end
     end
   end
+
+  it "GET /metrics exposes publish, deliver, and active consumer metrics" do
+    with_http_server do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        q = ch.queue("metrics_test_queue", auto_delete: true)
+        done = Channel(Nil).new
+        q.subscribe(no_ack: true) { |_msg| done.send(nil) }
+        q.publish("hello")
+        done.receive
+
+        response = HTTP::Client.get("#{base_addr}/metrics")
+        body = response.body
+        body.should contain("amqproxy_user_client_connections{")
+        body.should contain("amqproxy_user_upstream_connections{")
+        body.should contain("amqproxy_open_channels{")
+        body.should contain("amqproxy_channel_opens_total{")
+        body.should contain("amqproxy_published_messages_total{")
+        body.should contain("amqproxy_published_bytes_total{")
+        body.should contain("exchange=\"(default)\"")
+        body.should contain("amqproxy_delivered_messages_total{")
+        body.should contain("amqproxy_queue_declares_total{")
+        body.should contain("queue=\"metrics_test_queue\"")
+        body.should contain("amqproxy_active_consumers{")
+      end
+    end
+  end
 end

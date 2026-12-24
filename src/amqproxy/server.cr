@@ -4,11 +4,13 @@ require "amq-protocol"
 require "uri"
 require "./channel_pool"
 require "./client"
+require "./metrics"
 require "./upstream"
 
 module AMQProxy
   class Server
     Log = ::Log.for(self)
+    getter metrics : Metrics
     @clients_lock = Mutex.new
     @clients = Array(Client).new
 
@@ -22,7 +24,7 @@ module AMQProxy
     end
 
     def initialize(upstream_host, upstream_port, upstream_tls, idle_connection_timeout = 5, max_upstream_channels = UInt16::MAX,
-                   @client_close_timeout : Time::Span = Client::CLOSE_TIMEOUT)
+                   @client_close_timeout : Time::Span = Client::CLOSE_TIMEOUT, @metrics : Metrics = Metrics.new)
       tls_ctx = OpenSSL::SSL::Context::Client.new if upstream_tls
       @channel_pools = Hash(Credentials, ChannelPool).new do |hash, credentials|
         hash[credentials] = ChannelPool.new(upstream_host, upstream_port, tls_ctx, credentials, idle_connection_timeout, max_upstream_channels)
@@ -36,6 +38,26 @@ module AMQProxy
 
     def upstream_connections
       @channel_pools.each_value.sum &.connections
+    end
+
+    def client_connections_by_user : Hash(Metrics::UserVhostKey, Int64)
+      counts = Hash(Metrics::UserVhostKey, Int64).new(0_i64)
+      @clients_lock.synchronize do
+        @clients.each do |client|
+          key = {user: client.credentials.user, vhost: client.credentials.vhost}
+          counts[key] += 1_i64
+        end
+      end
+      counts
+    end
+
+    def upstream_connections_by_user : Hash(Metrics::UserVhostKey, Int64)
+      counts = Hash(Metrics::UserVhostKey, Int64).new(0_i64)
+      @channel_pools.each do |credentials, pool|
+        key = {user: credentials.user, vhost: credentials.vhost}
+        counts[key] += pool.connections.to_i64
+      end
+      counts
     end
 
     def listen(address, port)
@@ -75,7 +97,7 @@ module AMQProxy
     end
 
     private def handle_connection(socket, remote_address)
-      c = Client.new(socket, @client_close_timeout)
+      c = Client.new(socket, @client_close_timeout, @metrics)
       active_client(c) do
         channel_pool = @channel_pools[c.credentials]
         c.read_loop(channel_pool)
