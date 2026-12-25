@@ -93,10 +93,10 @@ describe AMQProxy::HTTPServer do
         q.publish_confirm("world")
         msg = q.get(no_ack: false)
         msg.should_not be_nil
-        msg.not_nil!.nack(requeue: true)
+        msg.try &.nack(requeue: true)
         redelivered = q.get(no_ack: true)
         redelivered.should_not be_nil
-        redelivered.not_nil!.redelivered.should be_true
+        redelivered.try(&.redelivered).should be_true
 
         body = HTTP::Client.get("#{base_addr}/metrics").body
         body.should contain("amqproxy_delivered_messages_total{")
