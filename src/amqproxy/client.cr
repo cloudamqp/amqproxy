@@ -1,6 +1,7 @@
 require "socket"
 require "amq-protocol"
 require "./version"
+require "./metrics"
 require "./upstream"
 require "./records"
 
@@ -18,6 +19,27 @@ module AMQProxy
     @done = Channel(Nil).new
     @closing = false
     @remote_address : String
+    @metrics : Metrics
+    @metrics_lock = Mutex.new
+    # AMQP 0-9-1 Basic.Deliver carries only consumer_tag (not queue name), so we
+    # correlate Consume/ConsumeOk and Get/GetOk/GetEmpty FIFO per channel.
+    MAX_RETIRED_CONSUMERS_PER_CHANNEL = 64
+    @pending_declares = Hash(UInt16, Deque(Tuple(UInt64, String))).new
+    @declare_seq = Hash(UInt16, UInt64).new(0_u64)
+    @last_queue_seq = Hash(UInt16, UInt64).new(0_u64)
+    @last_declared_queue = Hash(UInt16, String).new
+    @pending_consumes = Hash(UInt16, Deque(String)).new
+    @pending_gets = Hash(UInt16, Deque(String)).new
+    # Indexed by channel so channel cleanup is O(consumers on channel), and split
+    # into active vs correlation maps so no-wait cancels stop counting active
+    # consumers while still attributing in-flight deliveries (bounded by
+    # MAX_RETIRED_CONSUMERS_PER_CHANNEL).
+    @active_consumers = Hash(UInt16, Hash(String, String)).new
+    @consumer_queues = Hash(UInt16, Hash(String, String)).new
+    @retired_consumers = Hash(UInt16, Deque(String)).new
+    # Tracked as a set to avoid double-decrementing when both Close and CloseOk
+    # are observed for the same channel (or during disconnect cleanup).
+    @open_channels = Set(UInt16).new
 
     # The largest frame we offer the client in Connection#Tune, the client can
     # only negotiate it down, so it's also the limit we enforce when reading
@@ -27,7 +49,7 @@ module AMQProxy
     # socket, a client that never reads would otherwise stay connected forever
     CLOSE_TIMEOUT = 5.seconds
 
-    def initialize(@tcp_socket : TCPSocket, @close_timeout : Time::Span = CLOSE_TIMEOUT)
+    def initialize(@tcp_socket : TCPSocket, @close_timeout : Time::Span = CLOSE_TIMEOUT, @metrics : Metrics = Metrics.new)
       @remote_address = @tcp_socket.remote_address.to_s
       set_socket_options(@tcp_socket)
       @socket = AMQ::Protocol::Stream.new(@tcp_socket, FRAME_MAX)
@@ -62,9 +84,224 @@ module AMQProxy
         buffer.bodies.each do |body|
           upstream_channel.write(body)
         end
+        @metrics.record_publish(@credentials.user, @credentials.vhost, buffer.publish.exchange, buffer.header.body_size)
       end
     ensure
       @publish_buffers.delete channel
+    end
+
+    private def record_channel_open(channel : UInt16) : Nil
+      return unless @metrics.enabled?
+      added = @metrics_lock.synchronize { @open_channels.add?(channel) }
+      @metrics.increment_channel(@credentials.user, @credentials.vhost) if added
+    end
+
+    private def record_client_frame_metrics(frame : AMQ::Protocol::Frame) : Nil
+      return unless @metrics.enabled?
+      case frame
+      when AMQ::Protocol::Frame::Queue::Declare
+        record_client_queue_declare(frame)
+      when AMQ::Protocol::Frame::Basic::Consume
+        record_client_consume(frame)
+      when AMQ::Protocol::Frame::Basic::Get
+        @metrics_lock.synchronize do
+          queue = resolve_queue(frame.channel, frame.queue)
+          (@pending_gets[frame.channel] ||= Deque(String).new) << queue
+        end
+      when AMQ::Protocol::Frame::Basic::Cancel
+        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: true) if frame.no_wait
+      when AMQ::Protocol::Frame::Basic::CancelOk
+        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: false)
+      end
+    end
+
+    private def record_client_queue_declare(frame : AMQ::Protocol::Frame::Queue::Declare) : Nil
+      @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue_name)
+      @metrics_lock.synchronize do
+        seq = (@declare_seq[frame.channel] &+= 1_u64)
+        unless frame.queue_name.empty?
+          @last_declared_queue[frame.channel] = frame.queue_name
+          @last_queue_seq[frame.channel] = seq
+        end
+        unless frame.no_wait
+          (@pending_declares[frame.channel] ||= Deque(Tuple(UInt64, String)).new) << {seq, frame.queue_name}
+        end
+      end
+    end
+
+    private def record_client_consume(frame : AMQ::Protocol::Frame::Basic::Consume) : Nil
+      if frame.no_wait
+        return if frame.consumer_tag.empty?
+        previous = @metrics_lock.synchronize do
+          queue = resolve_queue(frame.channel, frame.queue)
+          (@consumer_queues[frame.channel] ||= Hash(String, String).new)[frame.consumer_tag] = queue
+          active = (@active_consumers[frame.channel] ||= Hash(String, String).new)
+          prev = active.put(frame.consumer_tag, queue) { nil }
+          {queue, prev}
+        end
+        queue, prev = previous
+        @metrics.decrement_consumer(@credentials.user, @credentials.vhost, prev) if prev
+        @metrics.increment_consumer(@credentials.user, @credentials.vhost, queue)
+      else
+        @metrics_lock.synchronize do
+          queue = resolve_queue(frame.channel, frame.queue)
+          (@pending_consumes[frame.channel] ||= Deque(String).new) << queue
+        end
+      end
+    end
+
+    private def record_upstream_frame_metrics(frame : AMQ::Protocol::Frame) : Nil
+      return unless @metrics.enabled?
+      case frame
+      when AMQ::Protocol::Frame::Queue::DeclareOk
+        # Recorded before flushing in #write to avoid racing subsequent empty-queue operations.
+      when AMQ::Protocol::Frame::Basic::ConsumeOk
+        record_consume_ok(frame.channel, frame.consumer_tag)
+      when AMQ::Protocol::Frame::Basic::Deliver
+        queue = @metrics_lock.synchronize { @consumer_queues[frame.channel]?.try(&.[frame.consumer_tag]?) }
+        @metrics.record_deliver(@credentials.user, @credentials.vhost, queue, frame.redelivered) if queue
+      when AMQ::Protocol::Frame::Basic::Return
+        @metrics.record_return(@credentials.user, @credentials.vhost, frame.exchange)
+      when AMQ::Protocol::Frame::Basic::GetOk
+        record_get_ok(frame.channel, frame.redelivered)
+      when AMQ::Protocol::Frame::Basic::GetEmpty
+        pop_pending_get(frame.channel)
+      when AMQ::Protocol::Frame::Basic::Cancel
+        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: true)
+      when AMQ::Protocol::Frame::Basic::CancelOk
+        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: false)
+      end
+    end
+
+    private def record_declare_ok(channel : UInt16, queue_name : String) : Nil
+      return unless @metrics.enabled?
+      @metrics_lock.synchronize do
+        entry = @pending_declares[channel]?.try(&.shift?)
+        @pending_declares.delete(channel) if @pending_declares[channel]?.try(&.empty?)
+        if entry && !queue_name.empty?
+          seq, _ = entry
+          if seq >= @last_queue_seq[channel]
+            @last_declared_queue[channel] = queue_name
+            @last_queue_seq[channel] = seq
+          end
+        end
+      end
+    end
+
+    private def record_consume_ok(channel : UInt16, consumer_tag : String) : Nil
+      result = @metrics_lock.synchronize do
+        q = @pending_consumes[channel]?.try(&.shift?)
+        prev = nil.as(String?)
+        if q
+          @pending_consumes.delete(channel) if @pending_consumes[channel]?.try(&.empty?)
+          (@consumer_queues[channel] ||= Hash(String, String).new)[consumer_tag] = q
+          active = (@active_consumers[channel] ||= Hash(String, String).new)
+          prev = active.put(consumer_tag, q) { nil }
+        end
+        {q, prev}
+      end
+      queue, prev = result
+      @metrics.decrement_consumer(@credentials.user, @credentials.vhost, prev) if prev
+      @metrics.increment_consumer(@credentials.user, @credentials.vhost, queue) if queue
+    end
+
+    private def record_get_ok(channel : UInt16, redelivered : Bool) : Nil
+      queue = pop_pending_get(channel)
+      @metrics.record_deliver(@credentials.user, @credentials.vhost, queue, redelivered) if queue
+    end
+
+    private def pop_pending_get(channel : UInt16) : String?
+      @metrics_lock.synchronize do
+        q = @pending_gets[channel]?.try(&.shift?)
+        @pending_gets.delete(channel) if @pending_gets[channel]?.try(&.empty?)
+        q
+      end
+    end
+
+    private def record_cancel_ok(channel : UInt16, consumer_tag : String, retain_correlation : Bool = false) : Nil
+      queue = @metrics_lock.synchronize do
+        removed = nil.as(String?)
+        if active = @active_consumers[channel]?
+          removed = active.delete(consumer_tag)
+          @active_consumers.delete(channel) if active.empty?
+        end
+        if retain_correlation
+          if removed
+            retired = (@retired_consumers[channel] ||= Deque(String).new)
+            retired.delete(consumer_tag)
+            retired << consumer_tag
+            while retired.size > MAX_RETIRED_CONSUMERS_PER_CHANNEL
+              old_tag = retired.shift
+              next if @active_consumers[channel]?.try(&.has_key?(old_tag))
+              if corr = @consumer_queues[channel]?
+                corr.delete(old_tag)
+                @consumer_queues.delete(channel) if corr.empty?
+              end
+            end
+          end
+        elsif corr = @consumer_queues[channel]?
+          corr.delete(consumer_tag)
+          @consumer_queues.delete(channel) if corr.empty?
+        end
+        removed
+      end
+      @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue) if queue
+    end
+
+    private def resolve_queue(channel : UInt16, queue : String) : String
+      queue.empty? ? (@last_declared_queue[channel]? || "") : queue
+    end
+
+    private def cleanup_channel_metrics(channel : UInt16) : Nil
+      return unless @metrics.enabled?
+      removed_queues = Array(String).new
+      was_open = false
+      @metrics_lock.synchronize do
+        was_open = @open_channels.delete(channel)
+        @pending_declares.delete(channel)
+        @declare_seq.delete(channel)
+        @last_queue_seq.delete(channel)
+        @last_declared_queue.delete(channel)
+        @pending_consumes.delete(channel)
+        @pending_gets.delete(channel)
+        @consumer_queues.delete(channel)
+        @retired_consumers.delete(channel)
+        if active = @active_consumers.delete(channel)
+          active.each_value { |queue| removed_queues << queue }
+        end
+      end
+      @metrics.decrement_channel(@credentials.user, @credentials.vhost) if was_open
+      removed_queues.each do |queue|
+        @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue)
+      end
+    end
+
+    private def cleanup_all_metrics : Nil
+      return unless @metrics.enabled?
+      removed_queues = Array(String).new
+      closed_channels = 0
+      @metrics_lock.synchronize do
+        closed_channels = @open_channels.size
+        @open_channels.clear
+        @pending_declares.clear
+        @declare_seq.clear
+        @last_queue_seq.clear
+        @last_declared_queue.clear
+        @pending_consumes.clear
+        @pending_gets.clear
+        @consumer_queues.clear
+        @retired_consumers.clear
+        @active_consumers.each_value do |consumers|
+          consumers.each_value { |queue| removed_queues << queue }
+        end
+        @active_consumers.clear
+      end
+      closed_channels.times do
+        @metrics.decrement_channel(@credentials.user, @credentials.vhost)
+      end
+      removed_queues.each do |queue|
+        @metrics.decrement_consumer(@credentials.user, @credentials.vhost, queue)
+      end
     end
 
     # frames from enduser
@@ -97,8 +334,10 @@ module AMQProxy
           raise "Channel already opened" if @channel_map.has_key? frame.channel
           upstream_channel = channel_pool.get(DownstreamChannel.new(self, frame.channel))
           @channel_map[frame.channel] = upstream_channel
+          record_channel_open(frame.channel)
           write AMQ::Protocol::Frame::Channel::OpenOk.new(frame.channel)
         when AMQ::Protocol::Frame::Channel::Close
+          cleanup_channel_metrics(frame.channel)
           if upstream_channel = @channel_map.delete(frame.channel)
             # Channel was open, forward close to upstream
             upstream_channel.write(frame)
@@ -108,6 +347,7 @@ module AMQProxy
           end
         when AMQ::Protocol::Frame::Channel::CloseOk
           # Server closed channel, CloseOk reply to server is already sent
+          cleanup_channel_metrics(frame.channel)
           @channel_map.delete(frame.channel)
         when AMQ::Protocol::Frame::Basic::Publish
           @publish_buffers[frame.channel] = PublishBuffer.new(frame)
@@ -125,6 +365,9 @@ module AMQProxy
           src_channel = frame.channel
           begin
             if upstream_channel = @channel_map[frame.channel]
+              # Record pending state before forwarding so fast broker replies
+              # (e.g. ConsumeOk / GetOk) find the correlated queue on read_loop.
+              record_client_frame_metrics(frame)
               upstream_channel.write(frame)
             else
               # Channel::Close is sent, waiting for CloseOk
@@ -156,6 +399,7 @@ module AMQProxy
     ensure
       @done.close
       @tcp_socket.close rescue nil
+      cleanup_all_metrics
       close_all_upstream_channels
     end
 
@@ -175,8 +419,15 @@ module AMQProxy
       end
     end
 
+    private def record_declare_ok_if_needed(frame : AMQ::Protocol::Frame) : Nil
+      if frame.is_a?(AMQ::Protocol::Frame::Queue::DeclareOk)
+        record_declare_ok(frame.channel, frame.queue_name)
+      end
+    end
+
     # Send frame to client, channel id should already be remapped by the caller
     def write(frame : AMQ::Protocol::Frame)
+      record_declare_ok_if_needed(frame)
       @lock.synchronize do
         if frame.is_a?(AMQ::Protocol::Frame::Connection::Close)
           return if @closing # already sent, waiting for CloseOk
@@ -201,11 +452,14 @@ module AMQProxy
       case frame
       when AMQ::Protocol::Frame::Channel::Close,
            AMQ::Protocol::Frame::Channel::CloseOk
+        cleanup_channel_metrics(frame.channel)
         @channel_map.delete(frame.channel)
       when AMQ::Protocol::Frame::Connection::Close
         spawn wait_for_close_ok, name: "Client#wait_for_close_ok"
       when AMQ::Protocol::Frame::Connection::CloseOk
         @tcp_socket.close rescue nil
+      else
+        record_upstream_frame_metrics(frame)
       end
     rescue IO::Error
       # Client closed connection, suppress error

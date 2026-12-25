@@ -14,7 +14,24 @@ As of version 2.0.0 connections to the server can be shared by multiple client c
 
 A health check for amqproxy is available over http on http://listen_address:http_port/healthz and will return 200 when amqproxy is healthy.
 
-Some metrics are available over http on http://listen_address:http_port/metrics
+Some metrics are available over http on http://listen_address:http_port/metrics in Prometheus format:
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `amqproxy_identity_info` | gauge | `amqproxy_version`, `amqproxy_hostname` | System information |
+| `amqproxy_client_connections` | gauge | — | Total number of client connections |
+| `amqproxy_upstream_connections` | gauge | — | Total number of upstream connections |
+| `amqproxy_user_client_connections` | gauge | `user`, `vhost` | Number of client connections by user and vhost |
+| `amqproxy_user_upstream_connections` | gauge | `user`, `vhost` | Number of upstream connections by user and vhost |
+| `amqproxy_open_channels` | gauge | `user`, `vhost` | Number of open client channels by user and vhost |
+| `amqproxy_channel_opens_total` | counter | `user`, `vhost` | Total number of channels opened by user and vhost |
+| `amqproxy_published_messages_total` | counter | `user`, `vhost`, `exchange` | Total messages published (`""` normalized to `"(default)"`) |
+| `amqproxy_published_bytes_total` | counter | `user`, `vhost`, `exchange` | Total payload bytes published |
+| `amqproxy_returned_messages_total` | counter | `user`, `vhost`, `exchange` | Total unroutable mandatory messages returned |
+| `amqproxy_delivered_messages_total` | counter | `user`, `vhost`, `queue` | Total messages delivered via `basic.consume` or `basic.get` |
+| `amqproxy_redelivered_messages_total` | counter | `user`, `vhost`, `queue` | Total redelivered messages |
+| `amqproxy_queue_declares_total` | counter | `user`, `vhost`, `queue` | Total `queue.declare` calls (`""` normalized to `"(anonymous)"`) |
+| `amqproxy_active_consumers` | gauge | `user`, `vhost`, `queue` | Number of active consumers by user, vhost, and queue |
 
 ## Installation
 
@@ -71,6 +88,8 @@ You probably want to modify `/etc/systemd/system/amqproxy.service` and configure
 | Log level               | Controls log verbosity.<br><br>Available levels (see [84codes/logger.cr](https://github.com/84codes/logger.cr/blob/main/src/logger.cr#L86)):<br> - `DEBUG`: Low-level information for developers<br> - `INFO`: Generic (useful) information about system operation<br> - `WARN`: Warnings<br> - `ERROR`: Handleable error conditions<br> - `FATAL`: Unhandleable errors that results in a program crash | `--debug` / `-d`: Sets the level to `DEBUG` | -                         | `[main] > log_level`                         | `INFO`          |
 | Idle connection timeout | Maximum time in seconds an unused pooled connection stays open                                                                                                                                                                                                                                                                                                                  | `--idle-connection-timeout` / `-t`          | `IDLE_CONNECTION_TIMEOUT` | `[main] > idle_connection_timeout`           | `5`           |
 | Max upstream channels   | Maximum number of channels per upstream connection. The effective limit will be the lowest value between this setting and the upstream server's channel_max from the connection tune packet                                                                                                                                                                                     | `--max-upstream-channels`                   | `MAX_UPSTREAM_CHANNELS`   | `[main] > max_upstream_channels`             | `65535`       |
+| Detailed metrics        | Expose per-user/vhost/queue/exchange Prometheus metrics on `/metrics`. Disabled by default because `/metrics` is unauthenticated                                                                                                                                                                                                                                                | `--detailed-metrics`                        | `DETAILED_METRICS`        | `[main] > detailed_metrics`                  | `false`       |
+| Max metric series       | Maximum distinct label sets retained per counter metric family before aggregating overflow into `(other)`                                                                                                                                                                                                                                                                       | `--max-metric-series`                       | `MAX_METRIC_SERIES`       | `[main] > max_metric_series`                 | `10000`       |
 | Upstream                | AMQP URL that points to the upstream RabbitMQ server to which the proxy should connect to. May only contain scheme, host & port (optional). Example: `amqps://rabbitmq.example.com`                                                                                                                                                                                             | Pass as argument after all options          | `AMQP_URL`                | `[main] > upstream`                          |               |
 
 ### How to configure
@@ -93,3 +112,6 @@ There are three ways to configure the AMQProxy.
 
 Settings that are available in the config file will override the corresponding command line options. A command line option will override the corresponding environment variable. And so on.
 The different configuration approaches can also be mixed.
+
+#### Note on detailed metrics
+When `--detailed-metrics` is enabled, `delivered_messages_total` and `redelivered_messages_total` correlate `Basic.Deliver` frames to queue names by `(channel, consumer_tag)` passively from the AMQP 0-9-1 wire (without rewriting client consumer tags). In rare edge cases—such as immediate `consumer_tag` reuse across different queues after `Basic.Cancel(no_wait: true)`, or deliveries already in flight during channel close—attribution is best-effort. Retired `no_wait` cancel correlations are bounded at 64 deduplicated tags per channel.

@@ -34,4 +34,75 @@ describe AMQProxy::HTTPServer do
       end
     end
   end
+
+  it "GET /metrics omits detailed labels when detailed metrics are disabled" do
+    with_http_server(detailed_metrics: false) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        q = ch.queue("metrics_disabled_queue", auto_delete: true)
+        q.publish_confirm("hello")
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should contain("amqproxy_client_connections 1")
+        body.should_not contain("amqproxy_user_client_connections{")
+        body.should_not contain("amqproxy_published_messages_total{")
+        body.should_not contain("metrics_disabled_queue")
+      end
+    end
+  end
+
+  it "GET /metrics exposes publish, deliver, and active consumer metrics" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        q = ch.queue("metrics_test_queue", auto_delete: true)
+        done = Channel(Nil).new
+        q.subscribe(no_ack: true) { |_msg| done.send(nil) }
+        q.publish_confirm("hello")
+        done.receive
+
+        response = HTTP::Client.get("#{base_addr}/metrics")
+        body = response.body
+        body.should contain("amqproxy_user_client_connections{")
+        body.should contain("amqproxy_user_upstream_connections{")
+        body.should contain("amqproxy_open_channels{")
+        body.should contain("amqproxy_channel_opens_total{")
+        body.should contain("amqproxy_published_messages_total{")
+        body.should contain("amqproxy_published_bytes_total{")
+        body.should contain("exchange=\"(default)\"")
+        body.should contain("amqproxy_delivered_messages_total{")
+        body.should contain("amqproxy_queue_declares_total{")
+        body.should contain("queue=\"metrics_test_queue\"")
+        body.should contain("amqproxy_active_consumers{")
+      end
+
+      # Wait until disconnect cleanup removes active gauges
+      cleaned = wait_until do
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        !body.includes?("amqproxy_open_channels{") && !body.includes?("amqproxy_active_consumers{")
+      end
+      cleaned.should be_true
+    end
+  end
+
+  it "GET /metrics tracks basic.get deliveries and redeliveries" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        q = ch.queue("metrics_get_queue", auto_delete: true)
+        q.get(no_ack: true).should be_nil
+        q.publish_confirm("world")
+        msg = q.get(no_ack: false)
+        msg.should_not be_nil
+        msg.try &.nack(requeue: true)
+        redelivered = q.get(no_ack: true)
+        redelivered.should_not be_nil
+        redelivered.try(&.redelivered).should be_true
+
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should contain("amqproxy_delivered_messages_total{")
+        body.should contain("amqproxy_redelivered_messages_total{")
+        body.should contain("queue=\"metrics_get_queue\"")
+      end
+    end
+  end
 end

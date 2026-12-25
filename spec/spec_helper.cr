@@ -28,12 +28,13 @@ def wait_until(timeout = 5.seconds, &) : Bool
   true
 end
 
-def with_server(idle_connection_timeout = 5, max_upstream_channels = UInt16::MAX, &)
+def with_server(idle_connection_timeout = 5, max_upstream_channels = UInt16::MAX, detailed_metrics = false, &)
   tls = UPSTREAM_URL.scheme == "amqps"
   host = UPSTREAM_URL.host || "127.0.0.1"
   port = UPSTREAM_URL.port || 5672
   port = 5671 if tls && UPSTREAM_URL.port.nil?
-  server = AMQProxy::Server.new(host, port, tls, idle_connection_timeout, max_upstream_channels)
+  metrics = AMQProxy::Metrics.new(enabled: detailed_metrics)
+  server = AMQProxy::Server.new(host, port, tls, idle_connection_timeout, max_upstream_channels, metrics: metrics)
   tcp_server = TCPServer.new("127.0.0.1", 0)
   amqp_url = "amqp://#{tcp_server.local_address}"
   spawn { server.listen(tcp_server) }
@@ -56,8 +57,8 @@ ensure
   end
 end
 
-def with_http_server(idle_connection_timeout = 5, &)
-  with_server do |server, amqp_url|
+def with_http_server(idle_connection_timeout = 5, detailed_metrics = false, &)
+  with_server(idle_connection_timeout: idle_connection_timeout, detailed_metrics: detailed_metrics) do |server, amqp_url|
     http_server = AMQProxy::HTTPServer.new(server, "127.0.0.1", 15673)
     begin
       yield http_server, server, amqp_url
