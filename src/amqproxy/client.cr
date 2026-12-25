@@ -228,6 +228,7 @@ module AMQProxy
         if retain_correlation
           if removed
             retired = (@retired_consumers[channel] ||= Deque(String).new)
+            retired.delete(consumer_tag)
             retired << consumer_tag
             while retired.size > MAX_RETIRED_CONSUMERS_PER_CHANNEL
               old_tag = retired.shift
@@ -418,11 +419,15 @@ module AMQProxy
       end
     end
 
-    # Send frame to client, channel id should already be remapped by the caller
-    def write(frame : AMQ::Protocol::Frame)
+    private def record_declare_ok_if_needed(frame : AMQ::Protocol::Frame) : Nil
       if frame.is_a?(AMQ::Protocol::Frame::Queue::DeclareOk)
         record_declare_ok(frame.channel, frame.queue_name)
       end
+    end
+
+    # Send frame to client, channel id should already be remapped by the caller
+    def write(frame : AMQ::Protocol::Frame)
+      record_declare_ok_if_needed(frame)
       @lock.synchronize do
         if frame.is_a?(AMQ::Protocol::Frame::Connection::Close)
           return if @closing # already sent, waiting for CloseOk
