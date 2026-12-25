@@ -152,12 +152,12 @@ module AMQProxy
 
     private def bounded_publish_key(hash : Hash(PublishKey, UInt64), key : PublishKey) : PublishKey
       return key if hash.has_key?(key) || hash.size < @max_series
-      {user: key[:user], vhost: key[:vhost], exchange: OVERFLOW_LABEL}
+      {user: OVERFLOW_LABEL, vhost: OVERFLOW_LABEL, exchange: OVERFLOW_LABEL}
     end
 
     private def bounded_queue_key(hash : Hash(QueueKey, UInt64), key : QueueKey) : QueueKey
       return key if hash.has_key?(key) || hash.size < @max_series
-      {user: key[:user], vhost: key[:vhost], queue: OVERFLOW_LABEL}
+      {user: OVERFLOW_LABEL, vhost: OVERFLOW_LABEL, queue: OVERFLOW_LABEL}
     end
 
     private def bounded_user_vhost_key(hash : Hash(UserVhostKey, UInt64), key : UserVhostKey) : UserVhostKey

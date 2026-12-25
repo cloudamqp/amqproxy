@@ -104,7 +104,9 @@ module AMQProxy
           (@pending_gets[frame.channel] ||= Deque(String).new) << queue
         end
       when AMQ::Protocol::Frame::Basic::Cancel
-        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: frame.no_wait)
+        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: true) if frame.no_wait
+      when AMQ::Protocol::Frame::Basic::CancelOk
+        record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: false)
       end
     end
 
