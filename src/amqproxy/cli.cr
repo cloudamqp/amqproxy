@@ -63,7 +63,9 @@ class AMQProxy::CLI
     @max_upstream_channels = ENV["MAX_UPSTREAM_CHANNELS"]?.try &.to_u16 || @max_upstream_channels
     @term_timeout = ENV["TERM_TIMEOUT"]?.try &.to_i || @term_timeout
     @term_client_close_timeout = ENV["TERM_CLIENT_CLOSE_TIMEOUT"]?.try &.to_i || @term_client_close_timeout
-    @detailed_metrics = ENV["DETAILED_METRICS"]?.try { |v| v.downcase == "true" } || @detailed_metrics
+    if val = ENV["DETAILED_METRICS"]?
+      @detailed_metrics = val.downcase == "true"
+    end
     @max_metric_series = ENV["MAX_METRIC_SERIES"]?.try &.to_i || @max_metric_series
     @upstream = ENV["AMQP_URL"]? || @upstream
   end

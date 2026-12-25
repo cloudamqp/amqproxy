@@ -23,15 +23,20 @@ module AMQProxy
     @metrics_lock = Mutex.new
     # AMQP 0-9-1 Basic.Deliver carries only consumer_tag (not queue name), so we
     # correlate Consume/ConsumeOk and Get/GetOk/GetEmpty FIFO per channel.
-    @pending_declares = Hash(UInt16, Deque(String)).new
+    MAX_RETIRED_CONSUMERS_PER_CHANNEL = 64
+    @pending_declares = Hash(UInt16, Deque(Tuple(UInt64, String))).new
+    @declare_seq = Hash(UInt16, UInt64).new(0_u64)
+    @last_queue_seq = Hash(UInt16, UInt64).new(0_u64)
     @last_declared_queue = Hash(UInt16, String).new
     @pending_consumes = Hash(UInt16, Deque(String)).new
     @pending_gets = Hash(UInt16, Deque(String)).new
     # Indexed by channel so channel cleanup is O(consumers on channel), and split
     # into active vs correlation maps so no-wait cancels stop counting active
-    # consumers while still attributing in-flight deliveries.
+    # consumers while still attributing in-flight deliveries (bounded by
+    # MAX_RETIRED_CONSUMERS_PER_CHANNEL).
     @active_consumers = Hash(UInt16, Hash(String, String)).new
     @consumer_queues = Hash(UInt16, Hash(String, String)).new
+    @retired_consumers = Hash(UInt16, Deque(String)).new
     # Tracked as a set to avoid double-decrementing when both Close and CloseOk
     # are observed for the same channel (or during disconnect cleanup).
     @open_channels = Set(UInt16).new
@@ -113,9 +118,13 @@ module AMQProxy
     private def record_client_queue_declare(frame : AMQ::Protocol::Frame::Queue::Declare) : Nil
       @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue_name)
       @metrics_lock.synchronize do
-        @last_declared_queue[frame.channel] = frame.queue_name unless frame.queue_name.empty?
+        seq = (@declare_seq[frame.channel] &+= 1_u64)
+        unless frame.queue_name.empty?
+          @last_declared_queue[frame.channel] = frame.queue_name
+          @last_queue_seq[frame.channel] = seq
+        end
         unless frame.no_wait
-          (@pending_declares[frame.channel] ||= Deque(String).new) << frame.queue_name
+          (@pending_declares[frame.channel] ||= Deque(Tuple(UInt64, String)).new) << {seq, frame.queue_name}
         end
       end
     end
@@ -145,7 +154,7 @@ module AMQProxy
       return unless @metrics.enabled?
       case frame
       when AMQ::Protocol::Frame::Queue::DeclareOk
-        record_declare_ok(frame.channel, frame.queue_name)
+        # Recorded before flushing in #write to avoid racing subsequent empty-queue operations.
       when AMQ::Protocol::Frame::Basic::ConsumeOk
         record_consume_ok(frame.channel, frame.consumer_tag)
       when AMQ::Protocol::Frame::Basic::Deliver
@@ -165,10 +174,17 @@ module AMQProxy
     end
 
     private def record_declare_ok(channel : UInt16, queue_name : String) : Nil
+      return unless @metrics.enabled?
       @metrics_lock.synchronize do
-        @pending_declares[channel]?.try(&.shift?)
+        entry = @pending_declares[channel]?.try(&.shift?)
         @pending_declares.delete(channel) if @pending_declares[channel]?.try(&.empty?)
-        @last_declared_queue[channel] = queue_name unless queue_name.empty?
+        if entry && !queue_name.empty?
+          seq, _ = entry
+          if seq >= @last_queue_seq[channel]
+            @last_declared_queue[channel] = queue_name
+            @last_queue_seq[channel] = seq
+          end
+        end
       end
     end
 
@@ -204,16 +220,27 @@ module AMQProxy
 
     private def record_cancel_ok(channel : UInt16, consumer_tag : String, retain_correlation : Bool = false) : Nil
       queue = @metrics_lock.synchronize do
-        unless retain_correlation
-          if corr = @consumer_queues[channel]?
-            corr.delete(consumer_tag)
-            @consumer_queues.delete(channel) if corr.empty?
-          end
-        end
         removed = nil.as(String?)
         if active = @active_consumers[channel]?
           removed = active.delete(consumer_tag)
           @active_consumers.delete(channel) if active.empty?
+        end
+        if retain_correlation
+          if removed
+            retired = (@retired_consumers[channel] ||= Deque(String).new)
+            retired << consumer_tag
+            while retired.size > MAX_RETIRED_CONSUMERS_PER_CHANNEL
+              old_tag = retired.shift
+              next if @active_consumers[channel]?.try(&.has_key?(old_tag))
+              if corr = @consumer_queues[channel]?
+                corr.delete(old_tag)
+                @consumer_queues.delete(channel) if corr.empty?
+              end
+            end
+          end
+        elsif corr = @consumer_queues[channel]?
+          corr.delete(consumer_tag)
+          @consumer_queues.delete(channel) if corr.empty?
         end
         removed
       end
@@ -231,10 +258,13 @@ module AMQProxy
       @metrics_lock.synchronize do
         was_open = @open_channels.delete(channel)
         @pending_declares.delete(channel)
+        @declare_seq.delete(channel)
+        @last_queue_seq.delete(channel)
         @last_declared_queue.delete(channel)
         @pending_consumes.delete(channel)
         @pending_gets.delete(channel)
         @consumer_queues.delete(channel)
+        @retired_consumers.delete(channel)
         if active = @active_consumers.delete(channel)
           active.each_value { |queue| removed_queues << queue }
         end
@@ -253,10 +283,13 @@ module AMQProxy
         closed_channels = @open_channels.size
         @open_channels.clear
         @pending_declares.clear
+        @declare_seq.clear
+        @last_queue_seq.clear
         @last_declared_queue.clear
         @pending_consumes.clear
         @pending_gets.clear
         @consumer_queues.clear
+        @retired_consumers.clear
         @active_consumers.each_value do |consumers|
           consumers.each_value { |queue| removed_queues << queue }
         end
@@ -387,6 +420,9 @@ module AMQProxy
 
     # Send frame to client, channel id should already be remapped by the caller
     def write(frame : AMQ::Protocol::Frame)
+      if frame.is_a?(AMQ::Protocol::Frame::Queue::DeclareOk)
+        record_declare_ok(frame.channel, frame.queue_name)
+      end
       @lock.synchronize do
         if frame.is_a?(AMQ::Protocol::Frame::Connection::Close)
           return if @closing # already sent, waiting for CloseOk
