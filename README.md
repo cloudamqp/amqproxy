@@ -112,3 +112,6 @@ There are three ways to configure the AMQProxy.
 
 Settings that are available in the config file will override the corresponding command line options. A command line option will override the corresponding environment variable. And so on.
 The different configuration approaches can also be mixed.
+
+#### Note on detailed metrics
+When `--detailed-metrics` is enabled, `delivered_messages_total` and `redelivered_messages_total` correlate `Basic.Deliver` frames to queue names by `(channel, consumer_tag)` passively from the AMQP 0-9-1 wire (without rewriting client consumer tags). In rare edge cases—such as immediate `consumer_tag` reuse across different queues after `Basic.Cancel(no_wait: true)`, or deliveries already in flight during channel close—attribution is best-effort. Retired `no_wait` cancel correlations are bounded at 64 deduplicated tags per channel.
