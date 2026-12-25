@@ -50,6 +50,14 @@ module AMQProxy
                     type:  "gauge",
                     help:  "Number of upstream connections"})
 
+      if @amqproxy.metrics.enabled?
+        write_detailed_metrics(writer)
+      end
+
+      context.response.status = ::HTTP::Status::OK
+    end
+
+    private def write_detailed_metrics(writer : PrometheusWriter) : Nil
       @amqproxy.client_connections_by_user.each do |labels, value|
         writer.write({name:   "user_client_connections",
                       value:  value,
@@ -137,8 +145,6 @@ module AMQProxy
                       help:   "Number of active consumers by user, vhost, and queue",
                       labels: labels})
       end
-
-      context.response.status = ::HTTP::Status::OK
     end
 
     def close

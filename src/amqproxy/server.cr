@@ -24,7 +24,7 @@ module AMQProxy
     end
 
     def initialize(upstream_host, upstream_port, upstream_tls, idle_connection_timeout = 5, max_upstream_channels = UInt16::MAX,
-                   @client_close_timeout : Time::Span = Client::CLOSE_TIMEOUT, @metrics : Metrics = Metrics.new)
+                   @client_close_timeout : Time::Span = Client::CLOSE_TIMEOUT, @metrics : Metrics = Metrics.new(enabled: false))
       tls_ctx = OpenSSL::SSL::Context::Client.new if upstream_tls
       @channel_pools = Hash(Credentials, ChannelPool).new do |hash, credentials|
         hash[credentials] = ChannelPool.new(upstream_host, upstream_port, tls_ctx, credentials, idle_connection_timeout, max_upstream_channels)
@@ -54,8 +54,10 @@ module AMQProxy
     def upstream_connections_by_user : Hash(Metrics::UserVhostKey, Int64)
       counts = Hash(Metrics::UserVhostKey, Int64).new(0_i64)
       @channel_pools.each do |credentials, pool|
+        conn_count = pool.connections.to_i64
+        next if conn_count <= 0_i64
         key = {user: credentials.user, vhost: credentials.vhost}
-        counts[key] += pool.connections.to_i64
+        counts[key] += conn_count
       end
       counts
     end

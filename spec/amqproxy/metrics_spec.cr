@@ -83,6 +83,40 @@ describe AMQProxy::Metrics do
     metrics.active_consumers_snapshot.empty?.should be_true
     metrics.open_channels_snapshot.empty?.should be_true
   end
+
+  it "does not record metrics when disabled" do
+    metrics = AMQProxy::Metrics.new(enabled: false)
+    metrics.record_publish("alice", "/", "events", 42_u64)
+    metrics.record_deliver("alice", "/", "q1", true)
+    metrics.increment_channel("alice", "/")
+    metrics.increment_consumer("alice", "/", "q1")
+
+    metrics.published_messages_snapshot.empty?.should be_true
+    metrics.delivered_messages_snapshot.empty?.should be_true
+    metrics.open_channels_snapshot.empty?.should be_true
+    metrics.active_consumers_snapshot.empty?.should be_true
+  end
+
+  it "bounds counter cardinality with overflow aggregation" do
+    metrics = AMQProxy::Metrics.new(enabled: true, max_series: 2)
+    metrics.record_publish("alice", "/", "ex1", 10_u64)
+    metrics.record_publish("alice", "/", "ex2", 20_u64)
+    metrics.record_publish("alice", "/", "ex3", 30_u64)
+    metrics.record_publish("alice", "/", "ex4", 40_u64)
+
+    pub = metrics.published_messages_snapshot
+    pub.size.should eq 3
+    pub[{user: "alice", vhost: "/", exchange: "ex1"}].should eq 1_u64
+    pub[{user: "alice", vhost: "/", exchange: "ex2"}].should eq 1_u64
+    pub[{user: "alice", vhost: "/", exchange: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 2_u64
+
+    metrics.record_queue_declare("alice", "/", "q1")
+    metrics.record_queue_declare("alice", "/", "q2")
+    metrics.record_queue_declare("alice", "/", "q3")
+    dec = metrics.queue_declares_snapshot
+    dec.size.should eq 3
+    dec[{user: "alice", vhost: "/", queue: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 1_u64
+  end
 end
 
 describe PrometheusWriter do

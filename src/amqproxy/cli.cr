@@ -17,6 +17,8 @@ class AMQProxy::CLI
   @max_upstream_channels : UInt16 = UInt16::MAX
   @term_timeout = -1
   @term_client_close_timeout = 0
+  @detailed_metrics = false
+  @max_metric_series = AMQProxy::Metrics::DEFAULT_MAX_SERIES
   @server : AMQProxy::Server? = nil
 
   def parse_config(path) # ameba:disable Metrics/CyclomaticComplexity
@@ -31,6 +33,8 @@ class AMQProxy::CLI
           when "max_upstream_channels"     then @max_upstream_channels = value.to_u16
           when "term_timeout"              then @term_timeout = value.to_i
           when "term_client_close_timeout" then @term_client_close_timeout = value.to_i
+          when "detailed_metrics"          then @detailed_metrics = value.downcase == "true"
+          when "max_metric_series"         then @max_metric_series = value.to_i
           else                                  raise "Unsupported config #{name}/#{key}"
           end
         end
@@ -59,6 +63,8 @@ class AMQProxy::CLI
     @max_upstream_channels = ENV["MAX_UPSTREAM_CHANNELS"]?.try &.to_u16 || @max_upstream_channels
     @term_timeout = ENV["TERM_TIMEOUT"]?.try &.to_i || @term_timeout
     @term_client_close_timeout = ENV["TERM_CLIENT_CLOSE_TIMEOUT"]?.try &.to_i || @term_client_close_timeout
+    @detailed_metrics = ENV["DETAILED_METRICS"]?.try { |v| v.downcase == "true" } || @detailed_metrics
+    @max_metric_series = ENV["MAX_METRIC_SERIES"]?.try &.to_i || @max_metric_series
     @upstream = ENV["AMQP_URL"]? || @upstream
   end
 
@@ -93,6 +99,12 @@ class AMQProxy::CLI
       parser.on("--term-client-close-timeout=SECONDS", "At TERM the server waits SECONDS seconds for clients to send Close before sending Close to clients (default: 0s)") do |v|
         @term_client_close_timeout = v.to_i
       end
+      parser.on("--detailed-metrics", "Expose per-user/vhost/queue/exchange Prometheus metrics on /metrics (default: false)") do
+        @detailed_metrics = true
+      end
+      parser.on("--max-metric-series=COUNT", "Maximum distinct label sets retained per counter metric family before aggregating to (other) (default: #{AMQProxy::Metrics::DEFAULT_MAX_SERIES})") do |v|
+        @max_metric_series = v.to_i
+      end
       parser.on("-d", "--debug", "Verbose logging") { @log_level = ::Log::Severity::Debug }
       parser.on("-h", "--help", "Show this help") { puts parser.to_s; exit 0 }
       parser.on("-v", "--version", "Display version") { puts AMQProxy::VERSION.to_s; exit 0 }
@@ -123,7 +135,8 @@ class AMQProxy::CLI
     Signal::INT.trap &->self.initiate_shutdown(Signal)
     Signal::TERM.trap &->self.initiate_shutdown(Signal)
 
-    server = @server = AMQProxy::Server.new(u.hostname || "", port, tls, @idle_connection_timeout, @max_upstream_channels)
+    metrics = AMQProxy::Metrics.new(enabled: @detailed_metrics, max_series: @max_metric_series)
+    server = @server = AMQProxy::Server.new(u.hostname || "", port, tls, @idle_connection_timeout, @max_upstream_channels, metrics: metrics)
 
     HTTPServer.new(server, @listen_address, @http_port.to_i)
     server.listen(@listen_address, @listen_port.to_i)
