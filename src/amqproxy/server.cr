@@ -44,6 +44,8 @@ module AMQProxy
       counts = Hash(Metrics::UserVhostKey, Int64).new(0_i64)
       @clients_lock.synchronize do
         @clients.each do |client|
+          # the upstream server hasn't accepted these credentials (yet)
+          next unless @channel_pools[client.credentials]?.try { |pool| pool.connections > 0 }
           key = {user: client.credentials.user, vhost: client.credentials.vhost}
           counts[key] += 1_i64
         end

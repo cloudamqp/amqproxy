@@ -21,11 +21,11 @@ Some metrics are available over http on http://listen_address:http_port/metrics 
 | `amqproxy_identity_info` | gauge | `amqproxy_version`, `amqproxy_hostname` | System information |
 | `amqproxy_client_connections` | gauge | — | Total number of client connections |
 | `amqproxy_upstream_connections` | gauge | — | Total number of upstream connections |
-| `amqproxy_user_client_connections` | gauge | `user`, `vhost` | Number of client connections by user and vhost |
+| `amqproxy_user_client_connections` | gauge | `user`, `vhost` | Number of client connections by user and vhost, once the upstream server has accepted the user |
 | `amqproxy_user_upstream_connections` | gauge | `user`, `vhost` | Number of upstream connections by user and vhost |
 | `amqproxy_open_channels` | gauge | `user`, `vhost` | Number of open client channels by user and vhost |
 | `amqproxy_channel_opens_total` | counter | `user`, `vhost` | Total number of channels opened by user and vhost |
-| `amqproxy_published_messages_total` | counter | `user`, `vhost`, `exchange` | Total messages published (`""` normalized to `"(default)"`) |
+| `amqproxy_published_messages_total` | counter | `user`, `vhost`, `exchange` | Total messages forwarded to the upstream server (`""` normalized to `"(default)"`) |
 | `amqproxy_published_to_queue_total` | counter | `user`, `vhost`, `queue` | Total messages published straight to a queue through the default exchange, reply queues (`amq.*`) excluded |
 | `amqproxy_published_bytes_total` | counter | `user`, `vhost`, `exchange` | Total payload bytes published |
 | `amqproxy_returned_messages_total` | counter | `user`, `vhost`, `exchange` | Total unroutable mandatory messages returned |

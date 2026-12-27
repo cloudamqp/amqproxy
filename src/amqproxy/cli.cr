@@ -33,7 +33,7 @@ class AMQProxy::CLI
           when "max_upstream_channels"     then @max_upstream_channels = value.to_u16
           when "term_timeout"              then @term_timeout = value.to_i
           when "term_client_close_timeout" then @term_client_close_timeout = value.to_i
-          when "detailed_metrics"          then @detailed_metrics = value.downcase == "true"
+          when "detailed_metrics"          then @detailed_metrics = parse_bool(key, value)
           when "max_metric_series"         then @max_metric_series = value.to_i
           else                                  raise "Unsupported config #{name}/#{key}"
           end
@@ -63,11 +63,19 @@ class AMQProxy::CLI
     @max_upstream_channels = ENV["MAX_UPSTREAM_CHANNELS"]?.try &.to_u16 || @max_upstream_channels
     @term_timeout = ENV["TERM_TIMEOUT"]?.try &.to_i || @term_timeout
     @term_client_close_timeout = ENV["TERM_CLIENT_CLOSE_TIMEOUT"]?.try &.to_i || @term_client_close_timeout
-    if val = ENV["DETAILED_METRICS"]?
-      @detailed_metrics = val.downcase == "true"
+    if value = ENV["DETAILED_METRICS"]?
+      @detailed_metrics = parse_bool("DETAILED_METRICS", value)
     end
     @max_metric_series = ENV["MAX_METRIC_SERIES"]?.try &.to_i || @max_metric_series
     @upstream = ENV["AMQP_URL"]? || @upstream
+  end
+
+  private def parse_bool(name : String, value : String) : Bool
+    case value.downcase
+    when "true", "yes", "on", "1"      then true
+    when "false", "no", "off", "0", "" then false
+    else                                    abort "Invalid value for #{name}: #{value}, should be true or false"
+    end
   end
 
   def run(argv)
@@ -104,7 +112,7 @@ class AMQProxy::CLI
       parser.on("--detailed-metrics", "Expose per-user/vhost/queue/exchange Prometheus metrics on /metrics (default: false)") do
         @detailed_metrics = true
       end
-      parser.on("--max-metric-series=COUNT", "Maximum distinct label sets retained per counter metric family before aggregating to (other) (default: #{AMQProxy::Metrics::DEFAULT_MAX_SERIES})") do |v|
+      parser.on("--max-metric-series=COUNT", "Maximum distinct label sets retained per counter metric family before aggregating to (other), 0 for no limit (default: #{AMQProxy::Metrics::DEFAULT_MAX_SERIES})") do |v|
         @max_metric_series = v.to_i
       end
       parser.on("-d", "--debug", "Verbose logging") { @log_level = ::Log::Severity::Debug }
@@ -138,6 +146,7 @@ class AMQProxy::CLI
     Signal::TERM.trap &->self.initiate_shutdown(Signal)
 
     metrics = AMQProxy::Metrics.new(enabled: @detailed_metrics, max_series: @max_metric_series)
+    Log.info { "Detailed metrics enabled" } if @detailed_metrics
     server = @server = AMQProxy::Server.new(u.hostname || "", port, tls, @idle_connection_timeout, @max_upstream_channels, metrics: metrics)
 
     HTTPServer.new(server, @listen_address, @http_port.to_i)

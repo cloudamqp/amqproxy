@@ -121,6 +121,18 @@ describe AMQProxy::Metrics do
   end
 end
 
+describe "AMQProxy::Metrics max_series" do
+  it "has no limit when it's 0" do
+    metrics = AMQProxy::Metrics.new(max_series: 0)
+    metrics.record_publish("alice", "/", "orders")
+    metrics.published_messages_snapshot.keys.map(&.[:exchange]).should eq ["orders"]
+  end
+
+  it "can't be negative" do
+    expect_raises(ArgumentError) { AMQProxy::Metrics.new(max_series: -1) }
+  end
+end
+
 describe PrometheusWriter do
   it "emits TYPE and HELP headers only once per metric name and escapes labels" do
     io = IO::Memory.new

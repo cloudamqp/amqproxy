@@ -27,7 +27,12 @@ module AMQProxy
     @open_channels = Hash(UserVhostKey, Int64).new(0_i64)
     @channel_opens = Hash(UserVhostKey, UInt64).new(0_u64)
 
-    def initialize(@enabled : Bool = true, @max_series : Int32 = DEFAULT_MAX_SERIES)
+    @max_series : Int32
+
+    # A max_series of 0 means no limit
+    def initialize(@enabled : Bool = true, max_series : Int32 = DEFAULT_MAX_SERIES)
+      raise ArgumentError.new("max_series can't be negative") if max_series < 0
+      @max_series = max_series.zero? ? Int32::MAX : max_series
     end
 
     def record_publish(user : String, vhost : String, exchange : String, body_size : UInt64 = 0_u64) : Nil

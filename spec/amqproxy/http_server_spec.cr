@@ -130,6 +130,19 @@ describe AMQProxy::HTTPServer do
     end
   end
 
+  it "GET /metrics leaves out users the upstream server hasn't accepted" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      uri = URI.parse(proxy_url)
+      uri.user = "nobody"
+      uri.password = "wrong"
+      AMQP::Client.start(uri.to_s) do |_conn|
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should contain("amqproxy_client_connections 1")
+        body.should_not contain("nobody")
+      end
+    end
+  end
+
   it "GET /metrics tells who polls an empty queue" do
     with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
       AMQP::Client.start(proxy_url) do |conn|
