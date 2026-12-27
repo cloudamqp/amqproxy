@@ -106,6 +106,14 @@ module AMQProxy
                       labels: labels})
       end
 
+      @amqproxy.metrics.published_to_queue_snapshot.each do |labels, value|
+        writer.write({name:   "published_to_queue_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of messages published straight to a queue, through the default exchange, by user, vhost, and queue",
+                      labels: labels})
+      end
+
       @amqproxy.metrics.returned_messages_snapshot.each do |labels, value|
         writer.write({name:   "returned_messages_total",
                       value:  value,
@@ -130,11 +138,27 @@ module AMQProxy
                       labels: labels})
       end
 
+      @amqproxy.metrics.empty_gets_snapshot.each do |labels, value|
+        writer.write({name:   "empty_gets_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of basic.get calls that found the queue empty by user, vhost, and queue",
+                      labels: labels})
+      end
+
       @amqproxy.metrics.queue_declares_snapshot.each do |labels, value|
         writer.write({name:   "queue_declares_total",
                       value:  value,
                       type:   "counter",
                       help:   "Total number of queue.declare calls by user, vhost, and queue",
+                      labels: labels})
+      end
+
+      @amqproxy.metrics.exchange_declares_snapshot.each do |labels, value|
+        writer.write({name:   "exchange_declares_total",
+                      value:  value,
+                      type:   "counter",
+                      help:   "Total number of exchange.declare calls by user, vhost, and exchange",
                       labels: labels})
       end
 

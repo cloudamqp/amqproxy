@@ -111,6 +111,59 @@ describe AMQProxy::HTTPServer do
     end
   end
 
+  it "GET /metrics names the queue of a publish to the default exchange" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        ch.queue_declare("metrics_direct_queue", exclusive: true)
+        ch.queue_declare("metrics_other_queue", exclusive: true)
+        2.times { ch.basic_publish_confirm("hello", "", "metrics_direct_queue") }
+        ch.basic_publish_confirm("hello", "", "amq.gen-not-a-queue")
+        ch.basic_publish_confirm("hello", "amq.fanout", "metrics_other_queue")
+
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should match(/^amqproxy_published_to_queue_total\{.*queue="metrics_direct_queue"\} 2$/m)
+        body.scan(/^amqproxy_published_to_queue_total\{/m).size.should eq 1
+        body.should match(/^amqproxy_published_messages_total\{.*exchange="\(default\)"\} 3$/m)
+        body.should match(/^amqproxy_published_messages_total\{.*exchange="amq.fanout"\} 1$/m)
+      end
+    end
+  end
+
+  it "GET /metrics tells who polls an empty queue" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        ch.queue_declare("metrics_quiet_queue", exclusive: true)
+        ch.queue_declare("metrics_last_declared_queue", exclusive: true)
+        3.times { ch.basic_get("metrics_quiet_queue").should be_nil }
+
+        body = ""
+        counted = wait_until do
+          body = HTTP::Client.get("#{base_addr}/metrics").body
+          body.matches?(/^amqproxy_empty_gets_total\{.*queue="metrics_quiet_queue"\} 3$/m)
+        end
+        counted.should be_true
+        body.scan(/^amqproxy_empty_gets_total\{/m).size.should eq 1
+        body.should_not contain("amqproxy_delivered_messages_total{")
+      end
+    end
+  end
+
+  it "GET /metrics counts exchange declares, not the passive ones" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        ch.exchange_declare("metrics_exchange", "topic", auto_delete: true, durable: false)
+        ch.exchange_declare("metrics_exchange", "topic", passive: true)
+        ch.exchange_delete("metrics_exchange")
+
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should match(/^amqproxy_exchange_declares_total\{.*exchange="metrics_exchange"\} 1$/m)
+      end
+    end
+  end
+
   it "GET /metrics tracks basic.get deliveries and redeliveries" do
     with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
       AMQP::Client.start(proxy_url) do |conn|

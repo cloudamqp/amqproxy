@@ -85,6 +85,9 @@ module AMQProxy
           upstream_channel.write(body)
         end
         @metrics.record_publish(@credentials.user, @credentials.vhost, buffer.publish.exchange, buffer.header.body_size)
+        if buffer.publish.exchange.empty?
+          @metrics.record_publish_to_queue(@credentials.user, @credentials.vhost, buffer.publish.routing_key)
+        end
       end
     ensure
       @publish_buffers.delete channel
@@ -101,6 +104,8 @@ module AMQProxy
       case frame
       when AMQ::Protocol::Frame::Queue::Declare
         record_client_queue_declare(frame)
+      when AMQ::Protocol::Frame::Exchange::Declare
+        @metrics.record_exchange_declare(@credentials.user, @credentials.vhost, frame.exchange_name) unless frame.passive
       when AMQ::Protocol::Frame::Basic::Consume
         record_client_consume(frame)
       when AMQ::Protocol::Frame::Basic::Get
@@ -165,7 +170,8 @@ module AMQProxy
       when AMQ::Protocol::Frame::Basic::GetOk
         record_get_ok(frame.channel, frame.redelivered)
       when AMQ::Protocol::Frame::Basic::GetEmpty
-        pop_pending_get(frame.channel)
+        queue = pop_pending_get(frame.channel)
+        @metrics.record_empty_get(@credentials.user, @credentials.vhost, queue) if queue
       when AMQ::Protocol::Frame::Basic::Cancel
         record_cancel_ok(frame.channel, frame.consumer_tag, retain_correlation: true)
       when AMQ::Protocol::Frame::Basic::CancelOk

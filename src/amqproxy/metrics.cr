@@ -16,9 +16,12 @@ module AMQProxy
     @lock = Mutex.new
     @published_messages = Hash(PublishKey, UInt64).new(0_u64)
     @published_bytes = Hash(PublishKey, UInt64).new(0_u64)
+    @published_to_queue = Hash(QueueKey, UInt64).new(0_u64)
     @returned_messages = Hash(PublishKey, UInt64).new(0_u64)
+    @exchange_declares = Hash(PublishKey, UInt64).new(0_u64)
     @delivered_messages = Hash(QueueKey, UInt64).new(0_u64)
     @redelivered_messages = Hash(QueueKey, UInt64).new(0_u64)
+    @empty_gets = Hash(QueueKey, UInt64).new(0_u64)
     @queue_declares = Hash(QueueKey, UInt64).new(0_u64)
     @active_consumers = Hash(QueueKey, Int64).new(0_i64)
     @open_channels = Hash(UserVhostKey, Int64).new(0_i64)
@@ -35,6 +38,26 @@ module AMQProxy
         bounded = bounded_publish_key(@published_messages, key)
         @published_messages[bounded] &+= 1_u64
         @published_bytes[bounded] &+= body_size
+      end
+    end
+
+    # On the default exchange the routing key is the name of the queue.
+    # Reply addresses (amq.*) are left out: there is one for each requester.
+    def record_publish_to_queue(user : String, vhost : String, queue : String) : Nil
+      return if !@enabled || queue.empty? || queue.starts_with?("amq.")
+      key = {user: user, vhost: vhost, queue: queue}
+      @lock.synchronize do
+        bounded = bounded_queue_key(@published_to_queue, key)
+        @published_to_queue[bounded] &+= 1_u64
+      end
+    end
+
+    def record_exchange_declare(user : String, vhost : String, exchange : String) : Nil
+      return unless @enabled
+      key = {user: user, vhost: vhost, exchange: exchange}
+      @lock.synchronize do
+        bounded = bounded_publish_key(@exchange_declares, key)
+        @exchange_declares[bounded] &+= 1_u64
       end
     end
 
@@ -55,6 +78,15 @@ module AMQProxy
         bounded = bounded_queue_key(@delivered_messages, key)
         @delivered_messages[bounded] &+= 1_u64
         @redelivered_messages[bounded] &+= 1_u64 if redelivered
+      end
+    end
+
+    def record_empty_get(user : String, vhost : String, queue : String) : Nil
+      return unless @enabled
+      key = {user: user, vhost: vhost, queue: queue}
+      @lock.synchronize do
+        bounded = bounded_queue_key(@empty_gets, key)
+        @empty_gets[bounded] &+= 1_u64
       end
     end
 
@@ -120,6 +152,18 @@ module AMQProxy
 
     def published_bytes_snapshot : Hash(PublishKey, UInt64)
       @lock.synchronize { @published_bytes.dup }
+    end
+
+    def published_to_queue_snapshot : Hash(QueueKey, UInt64)
+      @lock.synchronize { @published_to_queue.dup }
+    end
+
+    def exchange_declares_snapshot : Hash(PublishKey, UInt64)
+      @lock.synchronize { @exchange_declares.dup }
+    end
+
+    def empty_gets_snapshot : Hash(QueueKey, UInt64)
+      @lock.synchronize { @empty_gets.dup }
     end
 
     def returned_messages_snapshot : Hash(PublishKey, UInt64)
