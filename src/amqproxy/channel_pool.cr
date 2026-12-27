@@ -8,6 +8,8 @@ module AMQProxy
     Log = ::Log.for(self)
     @lock = Mutex.new
     @upstreams = Deque(Upstream).new
+    # The upstream server has accepted these credentials at least once
+    getter? accepted = false
 
     def initialize(@host : String, @port : Int32, @tls_ctx : OpenSSL::SSL::Context::Client?, @credentials : Credentials, @idle_connection_timeout : Int32, @max_upstream_channels : UInt16)
       spawn shrink_pool_loop, name: "shrink pool loop"
@@ -37,6 +39,7 @@ module AMQProxy
 
     private def add_upstream
       upstream = Upstream.new(@host, @port, @tls_ctx, @credentials, @max_upstream_channels)
+      @accepted = true
       Log.info { "Adding upstream connection" }
       @upstreams.unshift upstream
       spawn(name: "Upstream#read_loop") do

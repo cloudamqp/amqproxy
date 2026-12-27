@@ -45,7 +45,7 @@ module AMQProxy
       @clients_lock.synchronize do
         @clients.each do |client|
           # the upstream server hasn't accepted these credentials (yet)
-          next unless @channel_pools[client.credentials]?.try { |pool| pool.connections > 0 }
+          next unless @channel_pools[client.credentials]?.try(&.accepted?)
           key = {user: client.credentials.user, vhost: client.credentials.vhost}
           counts[key] += 1_i64
         end
