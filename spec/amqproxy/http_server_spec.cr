@@ -1,6 +1,7 @@
 require "../spec_helper"
 require "../../src/amqproxy/http_server"
 require "http/client"
+require "log/spec"
 
 base_addr = "http://localhost:15673"
 
@@ -81,6 +82,32 @@ describe AMQProxy::HTTPServer do
         !body.includes?("amqproxy_open_channels{") && !body.includes?("amqproxy_active_consumers{")
       end
       cleaned.should be_true
+    end
+  end
+
+  it "GET /metrics serves a page larger than the response buffer without error" do
+    with_http_server(detailed_metrics: true) do |_http, amqproxy, _proxy_url|
+      1_000.times { |i| amqproxy.metrics.record_publish("alice", "/", "exchange-#{i}") }
+      Log.capture("http.server", :error) do |logs|
+        response = HTTP::Client.get("#{base_addr}/metrics")
+        response.status_code.should eq 200
+        response.headers["Content-Type"].should start_with("text/plain")
+        response.body.bytesize.should be > 32_768
+        response.body.should contain(%(amqproxy_published_messages_total{user="alice", vhost="/", exchange="exchange-999"} 1))
+        logs.empty
+      end
+    end
+  end
+
+  it "GET /metrics does not count passive queue declares" do
+    with_http_server(detailed_metrics: true) do |_http, _amqproxy, proxy_url|
+      AMQP::Client.start(proxy_url) do |conn|
+        ch = conn.channel
+        ch.queue_declare("metrics_passive_queue", exclusive: true)
+        ch.queue_declare("metrics_passive_queue", passive: true)
+        body = HTTP::Client.get("#{base_addr}/metrics").body
+        body.should match(/^amqproxy_queue_declares_total\{.*queue="metrics_passive_queue"\} 1$/m)
+      end
     end
   end
 

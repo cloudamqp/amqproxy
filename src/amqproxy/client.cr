@@ -116,13 +116,13 @@ module AMQProxy
     end
 
     private def record_client_queue_declare(frame : AMQ::Protocol::Frame::Queue::Declare) : Nil
-      @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue_name)
+      # A passive declare only checks that the queue exists: it creates nothing and needs no configure permission.
+      @metrics.record_queue_declare(@credentials.user, @credentials.vhost, frame.queue_name) unless frame.passive
       @metrics_lock.synchronize do
         seq = (@declare_seq[frame.channel] &+= 1_u64)
-        unless frame.queue_name.empty?
-          @last_declared_queue[frame.channel] = frame.queue_name
-          @last_queue_seq[frame.channel] = seq
-        end
+        # Empty until DeclareOk gives the generated name: no name is better than the one of the previous queue.
+        @last_declared_queue[frame.channel] = frame.queue_name
+        @last_queue_seq[frame.channel] = seq
         unless frame.no_wait
           (@pending_declares[frame.channel] ||= Deque(Tuple(UInt64, String)).new) << {seq, frame.queue_name}
         end

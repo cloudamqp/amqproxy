@@ -32,6 +32,8 @@ module AMQProxy
     end
 
     def metrics(context)
+      # Before the body: a page larger than the response buffer sends the headers while it is written.
+      context.response.content_type = "text/plain; version=0.0.4; charset=utf-8"
       writer = PrometheusWriter.new(context.response, "amqproxy")
       writer.write({name:   "identity_info",
                     type:   "gauge",
@@ -53,8 +55,6 @@ module AMQProxy
       if @amqproxy.metrics.enabled?
         write_detailed_metrics(writer)
       end
-
-      context.response.status = ::HTTP::Status::OK
     end
 
     private def write_detailed_metrics(writer : PrometheusWriter) : Nil

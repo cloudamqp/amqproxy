@@ -103,19 +103,21 @@ describe AMQProxy::Metrics do
     metrics.record_publish("alice", "/", "ex2", 20_u64)
     metrics.record_publish("alice", "/", "ex3", 30_u64)
     metrics.record_publish("alice", "/", "ex4", 40_u64)
+    metrics.record_publish("bob", "/", "ex1", 50_u64)
 
     pub = metrics.published_messages_snapshot
-    pub.size.should eq 3
+    pub.size.should eq 4
     pub[{user: "alice", vhost: "/", exchange: "ex1"}].should eq 1_u64
     pub[{user: "alice", vhost: "/", exchange: "ex2"}].should eq 1_u64
-    pub[{user: AMQProxy::Metrics::OVERFLOW_LABEL, vhost: AMQProxy::Metrics::OVERFLOW_LABEL, exchange: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 2_u64
+    pub[{user: "alice", vhost: "/", exchange: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 2_u64
+    pub[{user: "bob", vhost: "/", exchange: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 1_u64
 
     metrics.record_queue_declare("alice", "/", "q1")
     metrics.record_queue_declare("alice", "/", "q2")
     metrics.record_queue_declare("alice", "/", "q3")
     dec = metrics.queue_declares_snapshot
     dec.size.should eq 3
-    dec[{user: AMQProxy::Metrics::OVERFLOW_LABEL, vhost: AMQProxy::Metrics::OVERFLOW_LABEL, queue: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 1_u64
+    dec[{user: "alice", vhost: "/", queue: AMQProxy::Metrics::OVERFLOW_LABEL}].should eq 1_u64
   end
 end
 

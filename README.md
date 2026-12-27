@@ -30,7 +30,7 @@ Some metrics are available over http on http://listen_address:http_port/metrics 
 | `amqproxy_returned_messages_total` | counter | `user`, `vhost`, `exchange` | Total unroutable mandatory messages returned |
 | `amqproxy_delivered_messages_total` | counter | `user`, `vhost`, `queue` | Total messages delivered via `basic.consume` or `basic.get` |
 | `amqproxy_redelivered_messages_total` | counter | `user`, `vhost`, `queue` | Total redelivered messages |
-| `amqproxy_queue_declares_total` | counter | `user`, `vhost`, `queue` | Total `queue.declare` calls (`""` normalized to `"(anonymous)"`) |
+| `amqproxy_queue_declares_total` | counter | `user`, `vhost`, `queue` | Total `queue.declare` calls, passive ones excluded (`""` normalized to `"(anonymous)"`) |
 | `amqproxy_active_consumers` | gauge | `user`, `vhost`, `queue` | Number of active consumers by user, vhost, and queue |
 
 ## Installation
