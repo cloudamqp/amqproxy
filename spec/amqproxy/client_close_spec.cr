@@ -82,6 +82,7 @@ end
 # so it behaves like a publisher that never reads from its socket
 class PublishOnlyClient
   getter connection_closes = 0
+  getter close_code : UInt16?
   getter? disconnected = false
 
   FRAME_MAX = 131_072_u32
@@ -115,7 +116,10 @@ class PublishOnlyClient
 
   private def read_loop
     loop do
-      @connection_closes += 1 if @stream.next_frame.is_a?(AMQ::Protocol::Frame::Connection::Close)
+      if (frame = @stream.next_frame).is_a?(AMQ::Protocol::Frame::Connection::Close)
+        @connection_closes += 1
+        @close_code = frame.reply_code
+      end
     end
   rescue IO::Error | AMQ::Protocol::Error
     @disconnected = true
@@ -159,6 +163,19 @@ describe AMQProxy::Client do
       end
     ensure
       upstream.close
+    end
+  end
+
+  it "closes the clients with connection-forced when the proxy shuts down" do
+    with_server do |server, proxy_url|
+      client = PublishOnlyClient.new(proxy_url)
+      begin
+        server.disconnect_clients
+        wait_until { client.connection_closes == 1 }.should be_true, "Proxy didn't send Connection#Close"
+        client.close_code.should eq 320
+      ensure
+        client.close
+      end
     end
   end
 
