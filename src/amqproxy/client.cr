@@ -258,8 +258,9 @@ module AMQProxy
     end
 
     def close
-      write AMQ::Protocol::Frame::Connection::Close.new(0_u16,
-        "AMQProxy shutdown",
+      # connection-forced, as RabbitMQ sends when it shuts down: clients know this code, and that they may reconnect
+      write AMQ::Protocol::Frame::Connection::Close.new(320_u16,
+        "CONNECTION_FORCED - AMQProxy shutdown",
         0_u16, 0_u16)
     end
 
